@@ -1,3 +1,5 @@
+spell-checker: disable (this patch is mostly SimpleGraphic's own code)
+
 macOS (Apple Silicon) support for PathOfBuilding-SimpleGraphic.
 
 Applied by macos/build.sh on top of the SimpleGraphic commit pinned there.

@@ -16,6 +16,8 @@
 #
 set -euo pipefail
 
+# spell-checker: ignore buildsystems codesign DCMAKE DVCPKG GLFW liblib otool simplegraphic SIMPLEGRAPHIC xcrun
+
 SIMPLEGRAPHIC_REPO=${SIMPLEGRAPHIC_REPO:-https://github.com/PathOfBuildingCommunity/PathOfBuilding-SimpleGraphic.git}
 # Keep in step with the Windows DLLs in runtime/ (see the "Update DLLs to SimpleGraphic-..." commits).
 SIMPLEGRAPHIC_REF=${SIMPLEGRAPHIC_REF:-v2.5.6}
@@ -46,7 +48,7 @@ for arg in "$@"; do
 		--no-app) opt_app=0 ;;
 		--zip) opt_zip=1 ;;
 		--clean) opt_clean=1 ;;
-		-h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		-h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 		*) echo "Unknown option: $arg" >&2; exit 2 ;;
 	esac
 done

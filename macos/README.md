@@ -1,5 +1,7 @@
 # Path of Building (PoE2) on macOS
 
+<!-- spell-checker: ignore simplegraphic SIMPLEGRAPHIC -->
+
 Native build for Apple Silicon Macs (arm64, macOS 11 or later).
 
 Path of Building's Lua code is cross-platform. The native part is
@@ -63,7 +65,7 @@ update SimpleGraphic itself, rebuild the app.
 * `patches/simplegraphic-macos.patch` holds the changes SimpleGraphic needs on
   macOS (build fixes, Metal, paths, keyboard and scrolling). `build.sh` applies
   it to the SimpleGraphic version pinned in `SIMPLEGRAPHIC_REF`, which should
-  match the DLLs in `runtime/`. The patch is meant to be upstreamed.
+  match the DLLs in `runtime/`. The patch is meant to be sent upstream.
 * `triplets/arm64-osx-pob.cmake` builds the dependencies as shared libraries,
   so SimpleGraphic and the Lua C modules (`lcurl.so`, `socket.so`, ...) share one
   LuaJIT.
