@@ -1,0 +1,655 @@
+macOS (Apple Silicon) support for PathOfBuilding-SimpleGraphic.
+
+Applied by macos/build.sh on top of the SimpleGraphic commit pinned there.
+Kept as one patch so it can be upstreamed to PathOfBuilding-SimpleGraphic.
+
+Build fixes for non-Windows toolchains:
+- vcpkg: make the LuaJIT overlay port's configure script executable, stop
+  its "luajit" symlink from overwriting the binary, and make pob-wide-crt.patch's
+  getenv copy NULL-safe (luaL_openlibs crashed when LUA_PATH was unset); enable
+  ANGLE's Metal backend on macOS.
+- FindLuaJIT: accept the Unix library name (luajit-5.1) and include dir.
+- Missing includes, std::min type mismatch, Win32 Sleep(), and the UTF-8
+  helper that was compiled only on Windows.
+- luasocket uses usocket.c without Winsock; lua-utf8 without LUA_BUILD_AS_DLL;
+  Lua C modules are built as "<name>.so" and installed next to SimpleGraphic.
+
+macOS platform support:
+- ANGLE runs on Metal; GLFW does not change the working directory.
+- Runtime data is read from the bundle's Contents/Resources (or the executable's
+  directory); user data goes to ~/Library/Application Support.
+- Lua package paths include <runtime>/lua and the directory with the Lua C
+  modules, which LuaJIT only does automatically on Windows.
+- Cursor positions are converted from window points to framebuffer pixels
+  (they differ on Retina displays).
+- Command acts as Control, trackpad scrolling is accumulated into wheel steps,
+  global cursor position and SpawnProcess are implemented, and the console
+  banner reports arm64.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index eab6776..025b876 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -258,7 +258,7 @@ target_link_libraries(SimpleGraphic
+ )
+ 
+ install(FILES $<TARGET_RUNTIME_DLLS:SimpleGraphic> DESTINATION ".")
+-install(TARGETS SimpleGraphic RUNTIME DESTINATION ".")
++install(TARGETS SimpleGraphic RUNTIME DESTINATION "." LIBRARY DESTINATION ".")
+ 
+ if (WIN32)
+     set(DEPS_DIR "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}")
+@@ -308,17 +308,19 @@ target_link_libraries(lcurl
+     LuaJIT::LuaJIT
+ )
+ 
+-install(TARGETS lcurl RUNTIME DESTINATION ".")
++install(TARGETS lcurl RUNTIME DESTINATION "." LIBRARY DESTINATION ".")
+ install(FILES $<TARGET_RUNTIME_DLLS:lcurl> DESTINATION ".")
+ 
+ # luautf8 module
+ 
+ add_library(lua-utf8 SHARED libs/luautf8/lutf8lib.c)
+ 
+-target_compile_definitions(lua-utf8
+-    PRIVATE
+-    LUA_BUILD_AS_DLL
+-)
++if (WIN32)
++    target_compile_definitions(lua-utf8
++        PRIVATE
++        LUA_BUILD_AS_DLL
++    )
++endif ()
+ 
+ target_include_directories(lua-utf8
+     PRIVATE
+@@ -329,7 +331,7 @@ target_link_libraries(lua-utf8
+     LuaJIT::LuaJIT
+ )
+ 
+-install(TARGETS lua-utf8 RUNTIME DESTINATION ".")
++install(TARGETS lua-utf8 RUNTIME DESTINATION "." LIBRARY DESTINATION ".")
+ install(FILES $<TARGET_RUNTIME_DLLS:lua-utf8> DESTINATION ".")
+ 
+ # luasocket module
+@@ -347,9 +349,14 @@ add_library(luasocket SHARED
+    "libs/luasocket/src/tcp.c"
+    "libs/luasocket/src/timeout.c"
+    "libs/luasocket/src/udp.c"
+-   "libs/luasocket/src/wsocket.c"
+ )
+ 
++if (WIN32)
++    target_sources(luasocket PRIVATE "libs/luasocket/src/wsocket.c")
++else ()
++    target_sources(luasocket PRIVATE "libs/luasocket/src/usocket.c")
++endif ()
++
+ target_include_directories(luasocket
+     PRIVATE
+     ${LSOCKET_SOURCE_DIR}/src
+@@ -358,12 +365,18 @@ target_include_directories(luasocket
+ target_link_libraries(luasocket
+     PRIVATE
+     LuaJIT::LuaJIT
+-    wsock32
+-    ws2_32
+ )
+ 
++if (WIN32)
++    target_link_libraries(luasocket
++        PRIVATE
++        wsock32
++        ws2_32
++    )
++endif ()
++
+ set_target_properties( luasocket PROPERTIES OUTPUT_NAME "socket" ) 
+-install(TARGETS luasocket RUNTIME DESTINATION ".")
++install(TARGETS luasocket RUNTIME DESTINATION "." LIBRARY DESTINATION ".")
+ install(FILES $<TARGET_RUNTIME_DLLS:luasocket> DESTINATION ".")
+ 
+ # lzip module
+@@ -380,5 +393,13 @@ target_link_libraries(lzip
+     ZLIB::ZLIB
+ )
+ 
+-install(TARGETS lzip RUNTIME DESTINATION ".")
++install(TARGETS lzip RUNTIME DESTINATION "." LIBRARY DESTINATION ".")
+ install(FILES $<TARGET_RUNTIME_DLLS:lzip> DESTINATION ".")
++
++if (NOT WIN32)
++    # Lua C modules are found through package.cpath as "<name>.so", without a "lib" prefix.
++    set_target_properties(lcurl lua-utf8 luasocket lzip PROPERTIES
++        PREFIX ""
++        SUFFIX ".so"
++    )
++endif ()
+diff --git a/cmake/FindLuaJIT.cmake b/cmake/FindLuaJIT.cmake
+index a037bf5..a09f764 100644
+--- a/cmake/FindLuaJIT.cmake
++++ b/cmake/FindLuaJIT.cmake
+@@ -9,15 +9,15 @@ if (DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
+ 
+     find_path(LuaJIT_INCLUDE_DIR luajit.h
+         PATHS ${LuaJIT_SEARCH_ROOT}/include
+-        PATH_SUFFIXES luajit
++        PATH_SUFFIXES luajit luajit-2.1
+         NO_DEFAULT_PATH)
+ 
+-    find_library(LuaJIT_LIBRARY_RELEASE NAMES lua51
++    find_library(LuaJIT_LIBRARY_RELEASE NAMES lua51 luajit-5.1
+         PATHS ${LuaJIT_SEARCH_ROOT}
+         PATH_SUFFIXES lib
+         NO_DEFAULT_PATH)
+ 
+-    find_library(LuaJIT_LIBRARY_DEBUG NAMES lua51
++    find_library(LuaJIT_LIBRARY_DEBUG NAMES lua51 luajit-5.1
+         PATHS ${LuaJIT_SEARCH_ROOT}
+         PATH_SUFFIXES debug/lib
+         NO_DEFAULT_PATH)
+diff --git a/engine/common/base64.c b/engine/common/base64.c
+index c02a2b6..9e3ddf3 100644
+--- a/engine/common/base64.c
++++ b/engine/common/base64.c
+@@ -29,6 +29,7 @@
+ #include "base64.h"
+ 
+ #include <stdlib.h>
++#include <string.h>
+ 
+ /* ---- Base64 Encoding/Decoding Table --- */
+ /* Padding character string starts at offset 64. */
+diff --git a/engine/common/base64.h b/engine/common/base64.h
+index 5cb097f..e23e374 100644
+--- a/engine/common/base64.h
++++ b/engine/common/base64.h
+@@ -26,6 +26,7 @@
+ // Modified for standalone inclusion in SimpleGraphic.
+ 
+ #include <stdbool.h>
++#include <stddef.h>
+ 
+ #ifdef __cplusplus
+ extern "C" {
+diff --git a/engine/common/common.cpp b/engine/common/common.cpp
+index 48d8df3..3658c4c 100644
+--- a/engine/common/common.cpp
++++ b/engine/common/common.cpp
+@@ -436,6 +436,7 @@ char* NarrowUTF8String(const wchar_t* str)
+ {
+ 	return NarrowCodepageString(str, CP_UTF8);
+ }
++#endif
+ 
+ IndexedUTF32String IndexUTF8ToUTF32(std::string_view input)
+ {
+@@ -501,4 +502,3 @@ IndexedUTF32String IndexUTF8ToUTF32(std::string_view input)
+ 	return ret;
+ }
+ 
+-#endif
+diff --git a/engine/render/r_main.cpp b/engine/render/r_main.cpp
+index 60c8673..820735e 100644
+--- a/engine/render/r_main.cpp
++++ b/engine/render/r_main.cpp
+@@ -16,6 +16,7 @@
+ #include <fmt/chrono.h>
+ #include <future>
+ #include <map>
++#include <thread>
+ #include <numeric>
+ #include <random>
+ #include <sstream>
+@@ -1421,7 +1422,7 @@ void r_renderer_c::GetShaderImageSize(r_shaderHnd_c* hnd, int& width, int& heigh
+ 	if (hnd)
+ 	{
+ 		while (hnd->sh->tex->status < r_tex_c::SIZE_KNOWN) {
+-			Sleep(1);
++			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+ 		}
+ 		width = hnd->sh->tex->fileWidth;
+ 		height = hnd->sh->tex->fileHeight;
+diff --git a/engine/render/r_texture.cpp b/engine/render/r_texture.cpp
+index 5c5e1e3..a0330e7 100644
+--- a/engine/render/r_texture.cpp
++++ b/engine/render/r_texture.cpp
+@@ -5,6 +5,7 @@
+ //
+ 
+ #include <mutex>
++#include <thread>
+ #include <vector>
+ #include <atomic>
+ #include "r_local.h"
+@@ -504,7 +505,7 @@ static gli::texture2d_array TranscodeTexture(gli::texture2d_array src, gli::form
+ 
+ 			for (size_t blockRow = 0; blockRow < srcBlocksPerRow; ++blockRow) {
+ 				const size_t rowBase = blockRow * srcBlockSize.y;
+-				const size_t rowsLeft = (std::min)(4ull, dstExtent.y - rowBase);
++				const size_t rowsLeft = (std::min<size_t>)(4, dstExtent.y - rowBase);
+ 
+ 				for (size_t blockCol = 0; blockCol < srcBlocksPerColumn; ++blockCol) {
+ 					// Read source 4x4 texel block, no branching needed.
+@@ -524,7 +525,7 @@ static gli::texture2d_array TranscodeTexture(gli::texture2d_array src, gli::form
+ 
+ 						// Here we work off that dstData points at the top left pixel of the block row in the destination.
+ 						const size_t colBase = blockCol * srcBlockSize.x;
+-						const size_t colsLeft = (std::min)(4ull, dstExtent.x - colBase);
++						const size_t colsLeft = (std::min<size_t>)(4, dstExtent.x - colBase);
+ 						const size_t colBytesLeft = colsLeft * 4;
+ 						for (size_t innerRow = 0; innerRow < rowsLeft; ++innerRow) {
+ 							auto* dstPtr = dstData + dstRowStride * innerRow + colBase * 4;
+diff --git a/engine/system/sys_main.h b/engine/system/sys_main.h
+index e2ffb44..ada97ed 100644
+--- a/engine/system/sys_main.h
++++ b/engine/system/sys_main.h
+@@ -68,6 +68,7 @@ public:
+ 	bool		debuggerRunning = false;
+ 	int			processorCount = 0;
+ 	std::filesystem::path basePath;
++	std::filesystem::path modulePath; // directory containing SimpleGraphic and the Lua C modules
+ 	std::optional<std::filesystem::path> userPath;
+ 	std::optional<std::string> userPathReason;
+ 
+diff --git a/engine/system/win/sys_macos.mm b/engine/system/win/sys_macos.mm
+index 04136de..7705290 100644
+--- a/engine/system/win/sys_macos.mm
++++ b/engine/system/win/sys_macos.mm
+@@ -1,4 +1,8 @@
++#include <climits>
++#include <filesystem>
++#include <optional>
+ #include <string_view>
++#include <utility>
+ #include <CoreFoundation/CFBundle.h>
+ #include <ApplicationServices/ApplicationServices.h>
+ 
+@@ -10,3 +14,35 @@
+     CFRelease(url);
+     return nullptr;
+ }
++
++// Resources directory of the main bundle (Contents/Resources), or the executable's directory when not run from a bundle.
++std::filesystem::path PlatformBundleResourcePath()
++{
++    CFBundleRef bundle = CFBundleGetMainBundle();
++    if (!bundle) {
++        return {};
++    }
++    CFURLRef url = CFBundleCopyResourcesDirectoryURL(bundle);
++    if (!url) {
++        return {};
++    }
++    char buf[PATH_MAX]{};
++    bool ok = CFURLGetFileSystemRepresentation(url, true, (UInt8*)buf, sizeof(buf));
++    CFRelease(url);
++    if (!ok) {
++        return {};
++    }
++    return std::filesystem::path(buf);
++}
++
++// Global cursor position in the same top-left-origin coordinate space GLFW uses for monitors.
++std::optional<std::pair<double, double>> PlatformGetCursorPos()
++{
++    CGEventRef event = CGEventCreate(nullptr);
++    if (!event) {
++        return {};
++    }
++    CGPoint pos = CGEventGetLocation(event);
++    CFRelease(event);
++    return std::make_pair((double)pos.x, (double)pos.y);
++}
+diff --git a/engine/system/win/sys_main.cpp b/engine/system/win/sys_main.cpp
+index a93f3a8..5855a99 100644
+--- a/engine/system/win/sys_main.cpp
++++ b/engine/system/win/sys_main.cpp
+@@ -26,6 +26,13 @@
+ #include <sys/types.h>
+ #include <pwd.h>
+ #include <uuid/uuid.h>
++#include <dlfcn.h>
++#include <spawn.h>
++extern char** environ;
++#endif
++
++#if __APPLE__ && __MACH__
++std::filesystem::path PlatformBundleResourcePath();
+ #endif
+ 
+ #include <GLFW/glfw3.h>
+@@ -282,6 +289,10 @@ byte sys_main_c::GlfwKeyToKey(int key, int scancode) {
+ 		{GLFW_KEY_RIGHT_SHIFT, KEY_SHIFT},
+ 		{GLFW_KEY_LEFT_CONTROL, KEY_CTRL},
+ 		{GLFW_KEY_RIGHT_CONTROL, KEY_CTRL},
++#if __APPLE__ && __MACH__
++		{GLFW_KEY_LEFT_SUPER, KEY_CTRL},
++		{GLFW_KEY_RIGHT_SUPER, KEY_CTRL},
++#endif
+ 		{GLFW_KEY_LEFT_ALT, KEY_ALT},
+ 		{GLFW_KEY_RIGHT_ALT, KEY_ALT},
+ 		{GLFW_KEY_PAUSE, KEY_PAUSE},
+@@ -429,8 +440,16 @@ void sys_main_c::SpawnProcess(std::filesystem::path cmdName, const char* argList
+ 	}
+ 	FreeWideString(wideArgs);
+ #else
+-#warning LV: Subprocesses not implemented on this OS.
+-	// TODO(LV): Implement subprocesses for other OSes.
++	// Run through the shell so that the argument string is split the same way a command line would be.
++	std::string script = "exec \"$0\"";
++	if (argList && *argList) {
++		script += " ";
++		script += argList;
++	}
++	std::string cmdStr = cmdName.string();
++	char* spawnArgv[] = { (char*)"/bin/sh", (char*)"-c", script.data(), cmdStr.data(), nullptr };
++	pid_t pid;
++	posix_spawn(&pid, "/bin/sh", nullptr, nullptr, spawnArgv, environ);
+ #endif
+ }
+ 
+@@ -594,6 +613,11 @@ std::filesystem::path FindBasePath()
+ 	basePath[len] = '\0';
+ 	progPath = basePath;
+ #elif __APPLE__ && __MACH__
++	// Inside an application bundle the runtime data lives in Contents/Resources rather than next to the executable.
++	// For a plain executable this resolves to the directory containing it.
++	if (auto resPath = PlatformBundleResourcePath(); !resPath.empty()) {
++		return weakly_canonical(resPath);
++	}
+ 	pid_t pid = getpid();
+ 	char basePath[PROC_PIDPATHINFO_MAXSIZE]{};
+ 	proc_pidpath(pid, basePath, sizeof(basePath));
+@@ -603,6 +627,20 @@ std::filesystem::path FindBasePath()
+ 	return progPath.parent_path();
+ }
+ 
++std::filesystem::path FindModulePath(std::filesystem::path const& basePath)
++{
++#ifdef _WIN32
++	return basePath;
++#else
++	// Lua C modules are installed next to the SimpleGraphic library itself.
++	Dl_info info{};
++	if (dladdr((void*)&FindModulePath, &info) && info.dli_fname) {
++		return weakly_canonical(std::filesystem::path(info.dli_fname)).parent_path();
++	}
++	return basePath;
++#endif
++}
++
+ std::tuple<std::optional<std::filesystem::path>, std::optional<std::string>> FindUserPath()
+ {
+ #ifdef _WIN32
+@@ -617,6 +655,17 @@ std::tuple<std::optional<std::filesystem::path>, std::optional<std::string>> Fin
+ 	CoTaskMemFree(osPath);
+ 	std::filesystem::path path(pathStr);
+ 	return { weakly_canonical(path), {} };
++#elif __APPLE__ && __MACH__
++	char const* homePath = getenv("HOME");
++	if (!homePath || !*homePath) {
++		if (struct passwd* pw = getpwuid(getuid())) {
++			homePath = pw->pw_dir;
++		}
++	}
++	if (!homePath) {
++		return { {}, "Could not determine the home directory" };
++	}
++	return { std::filesystem::path(homePath) / "Library/Application Support", {} };
+ #else
+ 	if (char const* data_home_path = getenv("XDG_DATA_HOME")) {
+ 		return { data_home_path, {} };
+@@ -652,6 +701,7 @@ sys_main_c::sys_main_c()
+ 
+ 	// Set the local system information
+ 	basePath = FindBasePath();
++	modulePath = FindModulePath(basePath);
+ 	std::tie(userPath, userPathReason) = FindUserPath();
+ }
+ 
+@@ -674,7 +724,12 @@ bool sys_main_c::Run(int argc, char** argv)
+ 	core = core_IMain::GetHandle(this);
+ 
+ 	// Print some handy information
+-	con->Printf(CFG_VERSION" %s %s, built " __DATE__ "\n", x64? "x64":"x86", debug? "Debug":"Release");
++#if defined(__aarch64__) || defined(_M_ARM64)
++	const char* arch = "arm64";
++#else
++	const char* arch = x64 ? "x64" : "x86";
++#endif
++	con->Printf(CFG_VERSION" %s %s, built " __DATE__ "\n", arch, debug? "Debug":"Release");
+ 	if (debuggerRunning) {
+ 		con->Printf("Debugger is present.\n");
+ 	}
+diff --git a/engine/system/win/sys_video.cpp b/engine/system/win/sys_video.cpp
+index 435cc91..ed9474f 100644
+--- a/engine/system/win/sys_video.cpp
++++ b/engine/system/win/sys_video.cpp
+@@ -115,6 +115,10 @@ sys_video_c::sys_video_c(sys_IMain* sysHnd)
+ 		platformType = GLFW_ANGLE_PLATFORM_TYPE_D3D11;
+ 	else // Native Windows
+ 		platformType = GLFW_ANGLE_PLATFORM_TYPE_D3D11;
++#elif __APPLE__
++	platformType = GLFW_ANGLE_PLATFORM_TYPE_METAL;
++	// SimpleGraphic manages the working directory itself.
++	glfwInitHint(GLFW_COCOA_CHDIR_RESOURCES, GLFW_FALSE);
+ #endif
+ 	glfwInitHint(GLFW_ANGLE_PLATFORM_TYPE, platformType);
+ 	glfwInit();
+@@ -129,6 +133,9 @@ sys_video_c::~sys_video_c()
+ 	glfwTerminate();
+ }
+ 
++#if __APPLE__
++std::optional<std::pair<double, double>> PlatformGetCursorPos();
++#else
+ std::optional<std::pair<double, double>> PlatformGetCursorPos() {
+ #if _WIN32
+ 	POINT curPos;
+@@ -140,6 +147,7 @@ std::optional<std::pair<double, double>> PlatformGetCursorPos() {
+ 		return {};
+ #endif
+ }
++#endif
+ 
+ struct sys_programIcons_c {
+ #if _WIN32
+@@ -610,6 +618,23 @@ int sys_video_c::Apply(sys_vidSet_s* set)
+ 			if (ImGui::GetIO().WantCaptureMouse) {
+ 				return;
+ 			}
++#if __APPLE__
++			static double accumulated = 0.0;
++			if ((accumulated > 0.0 && yoffset < 0.0) || (accumulated < 0.0 && yoffset > 0.0)) {
++				accumulated = 0.0;
++			}
++			accumulated += yoffset;
++			while (accumulated >= 1.0) {
++				sys->core->KeyEvent(KEY_MWHEELUP, KE_KEYDOWN);
++				sys->core->KeyEvent(KEY_MWHEELUP, KE_KEYUP);
++				accumulated -= 1.0;
++			}
++			while (accumulated <= -1.0) {
++				sys->core->KeyEvent(KEY_MWHEELDOWN, KE_KEYDOWN);
++				sys->core->KeyEvent(KEY_MWHEELDOWN, KE_KEYUP);
++				accumulated += 1.0;
++			}
++#else
+ 			if (yoffset > 0) {
+ 				sys->core->KeyEvent(KEY_MWHEELUP, KE_KEYDOWN);
+ 				sys->core->KeyEvent(KEY_MWHEELUP, KE_KEYUP);
+@@ -618,6 +643,7 @@ int sys_video_c::Apply(sys_vidSet_s* set)
+ 				sys->core->KeyEvent(KEY_MWHEELDOWN, KE_KEYDOWN);
+ 				sys->core->KeyEvent(KEY_MWHEELDOWN, KE_KEYUP);
+ 			}
++#endif
+ 			});
+ 		glfwSetWindowContentScaleCallback(wnd, [](GLFWwindow* wnd, float xScale, float yScale) {
+ 			auto sys = (sys_main_c*)glfwGetWindowUserPointer(wnd);
+@@ -733,19 +759,29 @@ void* sys_video_c::GetWindowHandle()
+ 	return wnd;
+ }
+ 
++// GLFW cursor positions are in window coordinates, which are points rather than pixels on macOS Retina displays.
++static std::pair<double, double> WindowToFramebufferScale(sys_vidSave_s const& vid)
++{
++	double sx = vid.size[0] > 0 ? (double)vid.fbSize[0] / vid.size[0] : 1.0;
++	double sy = vid.size[1] > 0 ? (double)vid.fbSize[1] / vid.size[1] : 1.0;
++	return { sx, sy };
++}
++
+ void sys_video_c::GetRelativeCursor(int& x, int& y)
+ {
+ 	if (!initialised) return;
+ 	double xpos, ypos;
+ 	glfwGetCursorPos(wnd, &xpos, &ypos);
+-	x = (int)floor(xpos);
+-	y = (int)floor(ypos);
++	auto [sx, sy] = WindowToFramebufferScale(vid);
++	x = (int)floor(xpos * sx);
++	y = (int)floor(ypos * sy);
+ }
+ 
+ void sys_video_c::SetRelativeCursor(int x, int y)
+ {
+ 	if (!initialised) return;
+-	glfwSetCursorPos(wnd, (double)x, (double)y);
++	auto [sx, sy] = WindowToFramebufferScale(vid);
++	glfwSetCursorPos(wnd, x / sx, y / sy);
+ }
+ 
+ bool sys_video_c::IsCursorOverWindow()
+diff --git a/ui_api.cpp b/ui_api.cpp
+index 3fb8188..526a28b 100644
+--- a/ui_api.cpp
++++ b/ui_api.cpp
+@@ -2118,10 +2118,30 @@ static int l_SetForeground(lua_State* L)
+ #define ADDFUNC(n) lua_pushcclosure(L, l_##n, 0);lua_setglobal(L, #n);
+ #define ADDFUNCCL(n, u) lua_pushcclosure(L, l_##n, u);lua_setglobal(L, #n);
+ 
++void SG_AddPlatformPackagePaths(lua_State* L, sys_IMain* sys)
++{
++#ifndef _WIN32
++	auto prepend = [L](char const* field, std::string const& entries) {
++		lua_getglobal(L, "package");
++		lua_getfield(L, -1, field);
++		std::string value = entries + ";" + lua_tostring(L, -1);
++		lua_pop(L, 1);
++		lua_pushstring(L, value.c_str());
++		lua_setfield(L, -2, field);
++		lua_pop(L, 1);
++	};
++	auto base = sys->basePath.generic_string();
++	auto modules = sys->modulePath.generic_string();
++	prepend("path", base + "/lua/?.lua;" + base + "/lua/?/init.lua");
++	prepend("cpath", modules + "/?.so");
++#endif
++}
++
+ int ui_main_c::InitAPI(lua_State* L)
+ {
+ 	sol::state_view lua(L);
+ 	luaL_openlibs(L);
++	SG_AddPlatformPackagePaths(L, GetUIPtr(L)->sys);
+ 
+ 	// Add "lua/" subdir for non-JIT Lua
+ 	{
+diff --git a/ui_local.h b/ui_local.h
+index 5925ed7..6effe07 100644
+--- a/ui_local.h
++++ b/ui_local.h
+@@ -19,4 +19,7 @@
+ #include "ui_debug.h"
+ #include "ui_subscript.h"
+ 
+-#include "ui_main.h"
+\ No newline at end of file
++#include "ui_main.h"
++
++// Makes runtime Lua files and Lua C modules findable on platforms where LuaJIT's defaults don't cover them.
++void SG_AddPlatformPackagePaths(lua_State* L, sys_IMain* sys);
+\ No newline at end of file
+diff --git a/ui_subscript.cpp b/ui_subscript.cpp
+index befba5c..aac098e 100644
+--- a/ui_subscript.cpp
++++ b/ui_subscript.cpp
+@@ -322,6 +322,7 @@ bool ui_subscript_c::Start()
+ 	// Add libraries and APIs
+ 	lua_gc(L, LUA_GCSTOP, 0);
+ 	luaL_openlibs(L);
++	SG_AddPlatformPackagePaths(L, ui->sys);
+ 	lua_getglobal(L, "os");
+ 	lua_pushcfunction(L, l_os_exit);
+ 	lua_setfield(L, -2, "exit");
+diff --git a/vcpkg-ports/ports/luajit/2026-07-20_1/configure b/vcpkg-ports/ports/luajit/2026-07-20_1/configure
+old mode 100644
+new mode 100755
+index 0384100..e52d766
+--- a/vcpkg-ports/ports/luajit/2026-07-20_1/configure
++++ b/vcpkg-ports/ports/luajit/2026-07-20_1/configure
+@@ -33,6 +33,7 @@ COMMON_OPTIONS += 'E=@:' 'Q='
+ COMMON_OPTIONS += 'BUILDMODE=${LUAJIT_BUILDMODE}'
+ COMMON_OPTIONS += 'PREFIX=${LUAJIT_PREFIX}'
+ COMMON_OPTIONS += 'INSTALL_TNAME=luajit'
++COMMON_OPTIONS += 'INSTALL_TSYMNAME=luajit-symlink'
+ 
+ BUILD_OPTIONS += 'CC=${CC}'
+ BUILD_OPTIONS += 'CCDEBUG='
+diff --git a/vcpkg-ports/ports/luajit/2026-07-20_1/pob-wide-crt.patch b/vcpkg-ports/ports/luajit/2026-07-20_1/pob-wide-crt.patch
+index 9a1392a..4ba7309 100644
+--- a/vcpkg-ports/ports/luajit/2026-07-20_1/pob-wide-crt.patch
++++ b/vcpkg-ports/ports/luajit/2026-07-20_1/pob-wide-crt.patch
+@@ -393,8 +393,8 @@ index 00000000..72e9ccae
+ +char* _lua_tmpnam();
+ +#else
+ +#define _lua_fopen(path, mode) fopen(path, mode)
+-+#define _lua_getenvcopy(name) strdup(getenv(name))
+-+#define _lua_getenvfree(name) free(name)
+++#define _lua_getenvcopy(name) (getenv(name) ? strdup(getenv(name)) : NULL)
+++#define _lua_getenvfree(name) free((void*)(name))
+ +#define _lua_remove(path) remove(path)
+ +#define _lua_rename(oldpath, newpath) rename(oldpath, newpath)
+ +#define _lua_system(cmd) system(cmd)
+diff --git a/vcpkg-ports/ports/luajit/2026-07-20_1/portfile.cmake b/vcpkg-ports/ports/luajit/2026-07-20_1/portfile.cmake
+index aff10ba..8fab348 100644
+--- a/vcpkg-ports/ports/luajit/2026-07-20_1/portfile.cmake
++++ b/vcpkg-ports/ports/luajit/2026-07-20_1/portfile.cmake
+@@ -102,6 +102,8 @@ file(REMOVE_RECURSE
+     "${CURRENT_PACKAGES_DIR}/share/man"
+ )
+ 
++file(REMOVE "${CURRENT_PACKAGES_DIR}/bin/luajit-symlink" "${CURRENT_PACKAGES_DIR}/debug/bin/luajit-symlink")
++
+ vcpkg_copy_tools(TOOL_NAMES luajit AUTO_CLEAN)
+ 
+ vcpkg_fixup_pkgconfig()
+diff --git a/vcpkg.json b/vcpkg.json
+index cdd3e3b..ee9f0f0 100644
+--- a/vcpkg.json
++++ b/vcpkg.json
+@@ -2,7 +2,15 @@
+   "name": "path-of-building-simplegraphic",
+   "version": "2.5",
+   "dependencies": [
+-    "angle",
++    {
++      "name": "angle",
++      "features": [
++        {
++          "name": "metal",
++          "platform": "osx"
++        }
++      ]
++    },
+     "cmakerc",
+     "curl",
+     "fmt",
+@@ -19,4 +27,4 @@
+     "zstd",
+     "zlib"
+   ]
+-}
++}
+\ No newline at end of file

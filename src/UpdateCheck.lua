@@ -120,14 +120,28 @@ if localManXML and localManXML[1].elem == "PoBVersion" then
 				else
 					fullPath = scriptPath .. "/" .. node.attrib.name
 				end
-				localFiles[node.attrib.name] = { sha1 = node.attrib.sha1, part = node.attrib.part, platform = node.attrib.platform, fullPath = fullPath }
-				if node.attrib.part == "runtime" and node.attrib.name:match("Path of Building") then
-					runtimeExecutable = fullPath
-				end
+				localFiles[node.attrib.name] = { sha1 = node.attrib.sha1, part = node.attrib.part, platform = node.attrib.platform, runtime = node.attrib.runtime, fullPath = fullPath }
 			end
 		end
 	end
 end
+
+-- Native runtime files (DLLs and executables) are tagged with the platform they were built for,
+-- and are only managed by the updater on that platform.
+local function isForLocalPlatform(file)
+	if file.platform and file.platform ~= localPlatform then
+		return false
+	end
+	return not (file.runtime and localPlatform and file.runtime ~= localPlatform)
+end
+for name, data in pairs(localFiles) do
+	if not isForLocalPlatform(data) then
+		localFiles[name] = nil
+	elseif data.part == "runtime" and name:match("Path of Building") then
+		runtimeExecutable = data.fullPath
+	end
+end
+
 if not localVer or not localSource or not localBranch or not next(localFiles) then
 	ConPrintf("Update check failed: invalid local manifest")
 	return nil, "Invalid local manifest"
@@ -155,14 +169,14 @@ if remoteManXML and remoteManXML[1].elem == "PoBVersion" then
 				end
 				remoteSources[node.attrib.part][node.attrib.platform or "any"] = node.attrib.url
 			elseif node.elem == "File" then
-				if not node.attrib.platform or node.attrib.platform == localPlatform then
+				if isForLocalPlatform(node.attrib) then
 					local fullPath
 					if node.attrib.part == "runtime" then
 						fullPath = runtimePath .. "/" .. node.attrib.name
 					else
 						fullPath = scriptPath .. "/" .. node.attrib.name
 					end
-					remoteFiles[node.attrib.name] = { sha1 = node.attrib.sha1, part = node.attrib.part, platform = node.attrib.platform, fullPath = fullPath }
+					remoteFiles[node.attrib.name] = { sha1 = node.attrib.sha1, part = node.attrib.part, platform = node.attrib.platform, runtime = node.attrib.runtime, fullPath = fullPath }
 				end
 			end
 		end
@@ -223,7 +237,8 @@ for index, data in ipairs(updateFiles) do
 		UpdateProgress("Downloading %d/%d", index, #updateFiles)
 	end
 	local partSources = remoteSources[data.part]
-	local source = partSources[localPlatform] or partSources["any"]
+	-- Platform-neutral files (e.g. runtime Lua scripts) can come from another platform's source when there is none for this one
+	local source = partSources[localPlatform] or partSources["any"] or select(2, next(partSources))
 	source = source:gsub("{branch}", localBranch)
 	local fileName = scriptPath.."/Update/"..data.name:gsub("[\\/]","{slash}")
 	data.updateFileName = fileName
@@ -295,7 +310,7 @@ for part, platforms in pairs(remoteSources) do
 	end
 end
 for name, data in pairs(remoteFiles) do
-	table.insert(localManXML, { elem = "File", attrib = { name = data.name, sha1 = data.sha1, part = data.part, platform = data.platform } })
+	table.insert(localManXML, { elem = "File", attrib = { name = data.name, sha1 = data.sha1, part = data.part, platform = data.platform, runtime = data.runtime } })
 end 
 xml.SaveXMLFile(localManXML, scriptPath.."/Update/manifest.xml")
 
@@ -310,9 +325,10 @@ for _, data in pairs(updateFiles) do
 		dirStr = dirStr .. dir
 		MakeDir(dirStr)
 	end
-	if data.part == "runtime" then
+	if data.part == "runtime" and localPlatform ~= "macos" then
 		-- Core runtime file, will need to update from the basic environment
 		-- These files will be updated on the second pass of the update script, with the first pass being run within the normal environment
+		-- (On macOS only platform-neutral runtime files are updated, and open files can be replaced, so they are updated in place)
 		updateMode = "basic"
 		table.insert(opsRuntime, 'move "'..data.updateFileName..'" "'..data.fullPath..'"')
 	else

@@ -50,3 +50,9 @@ runtime/SimpleGraphic/Screenshots
 
 .emmyrc.json
 .luarc.json
+
+# macOS build (see macos/build.sh)
+macos/build/
+runtime/*.dylib
+runtime/*.so
+/runtime/Path of Building-PoE2

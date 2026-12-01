@@ -67,3 +67,6 @@
 # (https://git-scm.com/docs/gitattributes#_executable)
 ###############################################################################
 runtime/*.exe binary
+
+# Patches are applied byte for byte; some patched files use CRLF line endings
+macos/patches/*.patch -text
