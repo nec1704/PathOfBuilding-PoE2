@@ -21,7 +21,9 @@ macOS platform support:
 - Lua package paths include <runtime>/lua and the directory with the Lua C
   modules, which LuaJIT only does automatically on Windows.
 - Cursor positions are converted from window points to framebuffer pixels
-  (they differ on Retina displays).
+  (they differ on Retina displays), and text lines are culled against the
+  virtual screen height instead of the window height, which hid text in the
+  lower half of large viewports (e.g. passive tree tooltips).
 - Command acts as Control, trackpad scrolling is accumulated into wheel steps,
   global cursor position and SpawnProcess are implemented, and the console
   banner reports arm64.
@@ -190,6 +192,20 @@ index 48d8df3..3658c4c 100644
  }
  
 -#endif
+diff --git a/engine/render/r_font.cpp b/engine/render/r_font.cpp
+index 90375b3..8df4f9e 100644
+--- a/engine/render/r_font.cpp
++++ b/engine/render/r_font.cpp
+@@ -321,7 +321,8 @@ r_font_c::FontHeightEntry r_font_c::FindFontHeight(int height) {
+ void r_font_c::DrawTextLine(scp_t pos, int align, int height, col4_t col, std::u32string_view str)
+ {
+ 	// Check if the line is visible
+-	if (pos[Y] >= renderer->sys->video->vid.size[1] || pos[Y] <= -height) {
++	// (pos is in virtual screen units, which are framebuffer pixels rather than window units on e.g. Retina displays)
++	if (pos[Y] >= renderer->VirtualScreenHeight() || pos[Y] <= -height) {
+ 		// Just process the colour codes
+ 		while (!str.empty()) {
+ 			// Check for escape character
 diff --git a/engine/render/r_main.cpp b/engine/render/r_main.cpp
 index 60c8673..820735e 100644
 --- a/engine/render/r_main.cpp
