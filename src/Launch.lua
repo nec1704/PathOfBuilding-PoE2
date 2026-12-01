@@ -338,6 +338,15 @@ function launch:CheckForUpdate(inBackground)
 	if self.updateCheckRunning then
 		return
 	end
+	if self.versionPlatform == "macos" then
+		-- Updates are downloaded from the main repository, which doesn't include macOS support yet,
+		-- so applying one would replace this build's macOS changes (including this check)
+		self.lastUpdateCheck = GetTime()
+		if not inBackground then
+			self.updateErrMsg = "Updates aren't available in the macOS build yet.\nTo update, pull the latest changes and\nrun macos/build.sh again."
+		end
+		return
+	end
 	self.updateCheckBackground = inBackground
 	self.updateMsg = "Initialising..."
 	self.updateProgress = "Checking..."

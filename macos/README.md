@@ -51,10 +51,12 @@ The app is ad-hoc signed, not notarized. If you copy it to another Mac, Gatekeep
 will block it the first time: right-click the app and choose Open, or run
 `xattr -dr com.apple.quarantine "Path of Building-PoE2.app"`.
 
-The in-app updater updates the Lua scripts and data inside the bundle, so the
-app has to be somewhere you can write to (for example `/Applications` after
-copying it there yourself). Native files are never downloaded on macOS. To
-update SimpleGraphic itself, rebuild the app.
+In-app updates are turned off in the macOS build for now. They download from the
+main repository, which doesn't include macOS support yet, so applying one would
+replace the app's macOS changes. To update, pull the latest changes and run
+`./macos/build.sh` again. (`src/UpdateCheck.lua` already handles macOS, for
+when updates can be turned on: it never downloads native files and updates the
+rest in place.)
 
 ## How it works
 
